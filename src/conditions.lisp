@@ -27,3 +27,19 @@ the transport condition (usocket, stream or TLS error), when there is one."))
                      (cache-cas-mismatch-expected c)
                      (cache-cas-mismatch-actual c)
                      (cache-error-message c)))))
+
+(define-condition cache-entry-too-large (cache-error)
+  ((weight :initarg :weight :reader cache-entry-too-large-weight :initform nil)
+   (max-entries :initarg :max-entries :reader cache-entry-too-large-max-entries
+                :initform nil)
+   (max-weight :initarg :max-weight :reader cache-entry-too-large-max-weight
+               :initform nil))
+  (:report (lambda (c s)
+             (format s "cache entry ~s does not fit: weight ~s, max-weight ~s, max-entries ~s"
+                     (cache-error-key c)
+                     (cache-entry-too-large-weight c)
+                     (cache-entry-too-large-max-weight c)
+                     (cache-entry-too-large-max-entries c))))
+  (:documentation
+   "One entry alone passes the cache's bound (cachetools' \"value too
+large\"). Nothing was stored or evicted. Restart CONTINUE skips the store."))
