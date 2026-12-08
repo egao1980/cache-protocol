@@ -1,6 +1,6 @@
 (defsystem "cache-protocol"
-  :version "0.2.0"
-  :description "CLOS cache protocol for cl-stack (get/put/delete/incr/cas + in-memory TTL)"
+  :version "0.3.0"
+  :description "CLOS cache protocol for cl-stack (get/put/delete/incr/cas + in-memory TTL + LRU, memoize)"
   :author "egao1980"
   :license "MIT"
   :depends-on ("bordeaux-threads")
@@ -9,7 +9,8 @@
   :components ((:file "package")
                (:file "conditions")
                (:file "protocol")
-               (:file "memory"))
+               (:file "memory")
+               (:file "memoize"))
   :in-order-to ((test-op (test-op "cache-protocol/tests"))))
 
 (defsystem "cache-protocol/tests"
@@ -23,7 +24,10 @@
                (:file "edge-test")
                (:file "float-ttl-test")
                (:file "evidence-r2-test")
-               (:file "clock-test"))
+               (:file "clock-test")
+               (:file "lru-test")
+               (:file "memoize-test")
+               (:file "parity-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

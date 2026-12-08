@@ -5,7 +5,9 @@
 (defvar *cache-backend* nil)
 
 (defgeneric cache-get (cache key &key)
-  (:documentation "Return the value for KEY, or NIL if missing/expired."))
+  (:documentation "Return the value for KEY, or NIL if missing/expired. A backend may
+   return a second value, T when the key was present, so a stored NIL can
+   be told from a miss."))
 
 (defgeneric cache-put (cache key value &key ttl)
   (:documentation "Store VALUE at KEY. TTL is seconds from now as a real (fractions
@@ -24,3 +26,13 @@
   (:documentation "Atomic compare-and-set: if the current value equals EXPECTED, store
    NEW with TTL (NIL: no expiry). EXPECTED NIL matches a missing key.
    Mismatch → CACHE-CAS-MISMATCH with USE-VALUE restart."))
+
+(defgeneric cache-stats (cache)
+  (:documentation "→ plist :HITS :MISSES (CACHE-GET lookups), :EVICTIONS (dropped
+   for a bound), :EXPIRATIONS, :ENTRIES, :WEIGHT; NIL when the backend keeps
+   no counters.")
+  (:method ((cache t)) nil))
+
+(defgeneric cache-reset-stats (cache)
+  (:documentation "Zero the hit / miss / eviction / expiration counters. → CACHE.")
+  (:method ((cache t)) cache))

@@ -24,6 +24,21 @@
            #:cache-connection-error
            #:cache-connection-error-cause
            #:monotonic-seconds
-           #:+monotonic-tick+))
+           #:+monotonic-tick+
+
+           #:cache-max-entries
+           #:cache-max-weight
+           #:cache-weigher
+           #:cache-on-evict
+           #:cache-stats
+           #:cache-reset-stats
+           #:cache-entry-too-large
+           #:cache-entry-too-large-weight
+           #:cache-entry-too-large-max-entries
+           #:cache-entry-too-large-max-weight
+
+           #:memoize
+           #:defmemo
+           #:memo-cache))
 
 (in-package #:cache-protocol)

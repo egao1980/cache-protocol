@@ -1,6 +1,6 @@
 # cache-protocol
 
-Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) — get / put (`:ttl` seconds) / delete / incr / CAS. Colocated in-memory TTL backend for tests and the personal profile.
+Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) — get / put (`:ttl` seconds) / delete / incr / CAS. Colocated in-memory TTL + LRU backend and a `memoize` / `defmemo` helper for tests and the personal profile.
 
 | System | Role | Repo |
 |--------|------|------|
@@ -24,7 +24,40 @@ Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) �
 - `cache-incr` keeps the entry's TTL (Redis `INCR`), counts a missing key from 0, and accepts integers or integer text in Redis `string2ll` form (`"-12"`, `"0"`; not `"007"`, `"-0"`, `"+1"`). Values and results stay in `(signed-byte 64)`, as on Redis. Anything else, or an overflow, signals `cache-error`.
 - `cache-cas` with expected `nil` matches a missing (or expired) key: create-if-absent. A mismatch signals `cache-cas-mismatch` with restart `use-value`.
 
-Conditions: `cache-error` (slots `key`, `message`) → `cache-cas-mismatch` (`expected`, `actual`), `cache-connection-error` (`cause`; signalled by network backends).
+## Bounds, eviction, stats
+
+```lisp
+(stack-cache:make-in-memory-ttl-cache
+ :max-entries 1000                       ; LRU bound on entry count
+ :max-weight (* 64 1024 1024)            ; LRU bound on total weight
+ :weigher (lambda (k v) (declare (ignore k)) (length v))
+ :on-evict (lambda (k v reason) ...))    ; reason :size or :expired
+```
+
+- A put that would pass a bound first drops expired entries, then the least recently used ones (`cache-get` hits and puts count as use). Same choices as cachetools `LRUCache` / `TTLCache` 8.0.5, overwrite with a heavier value included.
+- One entry over the bound alone signals `cache-entry-too-large` (cachetools' "value too large"); nothing changes. Restart `continue` skips the store.
+- `on-evict` runs after the lock is released, so it may use the cache.
+- `cache-get` returns a second value, `t` when the key was present.
+- `(cache-stats c)` → `(:hits :misses :evictions :expirations :entries :weight)`; `cache-reset-stats` zeroes the counters. Other backends return `nil`.
+
+## Memoize
+
+```lisp
+(stack-cache:defmemo (fib :max-entries 128) (n)
+  (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+
+(stack-cache:memoize #'fetch :cache redis-cache :key #'princ-to-string :ttl 60)
+;; → (values wrapper cache)
+```
+
+- Works over any store. `:key` maps the arguments to the cache key (default `list`), `:ttl` goes to `cache-put`.
+- `defmemo` options: `:cache` (a form), or `:max-entries` / `:max-weight` / `:weigher` / `:on-evict` for its own in-memory cache (default unbounded). `(memo-cache 'fib)` returns it.
+- A too-large result is returned, not stored (as `cachetools.cached`). A `nil` result is cached only by stores that return `cache-get`'s second value.
+- Thread-safe; concurrent misses on one key may each call the function.
+
+Parity: `tests/parity/record_cachetools.py` records 52 seeded runs (cachetools `LRUCache` / `TTLCache`, `functools.lru_cache`, `cachetools.cached`) into `tests/parity/cachetools.sexp`; `tests/parity-test.lisp` replays them and compares every result, hits, misses, evictions and final LRU contents. 52 of 52 agree.
+
+Conditions: `cache-error` (slots `key`, `message`) → `cache-cas-mismatch` (`expected`, `actual`), `cache-entry-too-large` (`weight`, `max-entries`, `max-weight`), `cache-connection-error` (`cause`; signalled by network backends).
 
 ## License
 

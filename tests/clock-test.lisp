@@ -29,7 +29,7 @@
   (let* ((c (cache-protocol:make-in-memory-ttl-cache))
          (before (cache-protocol:monotonic-seconds)))
     (cache-protocol:cache-put c "k" "v" :ttl 1/200)
-    (let ((exp (cdr (gethash "k" (cache-protocol::in-memory-ttl-cache-table c)))))
+    (let ((exp (cache-protocol::%entry-expiry (gethash "k" (cache-protocol::in-memory-ttl-cache-table c)))))
       (ok (>= exp (+ before 1/200 cache-protocol:+monotonic-tick+))
           "expiry is at least the put's reading + TTL + one tick"))
     (cache-protocol:cache-put c "z" "v" :ttl 0)
