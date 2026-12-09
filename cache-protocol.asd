@@ -1,5 +1,5 @@
 (defsystem "cache-protocol"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "CLOS cache protocol for cl-stack (get/put/delete/incr/cas + in-memory TTL + LRU, memoize)"
   :author "egao1980"
   :license "MIT"
@@ -27,6 +27,7 @@
                (:file "clock-test")
                (:file "lru-test")
                (:file "memoize-test")
+               (:file "purge-test")
                (:file "parity-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)

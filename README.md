@@ -34,7 +34,8 @@ Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) â€
  :on-evict (lambda (k v reason) ...))    ; reason :size or :expired
 ```
 
-- A put that would pass a bound first drops expired entries, then the least recently used ones (`cache-get` hits and puts count as use). Same choices as cachetools `LRUCache` / `TTLCache` 8.0.5, overwrite with a heavier value included.
+- Every put (`cache-put`, `cache-incr`, `cache-cas`) and `cache-stats` first drops all expired entries, as cachetools `TTLCache` does on set and `len`. So `:entries` / `:weight` count live entries only, and `:expirations` / `on-evict :expired` fire once per dropped entry. An expiry-ordered heap keeps this O(1) when nothing has expired and O(log n) per expired entry. `cache-get` drops only the key it reads.
+- A put that would pass a bound then drops the least recently used entries (`cache-get` hits and puts count as use). Same choices as cachetools `LRUCache` / `TTLCache` 8.0.5, overwrite with a heavier value included.
 - One entry over the bound alone signals `cache-entry-too-large` (cachetools' "value too large"); nothing changes. Restart `continue` skips the store.
 - `on-evict` runs after the lock is released, so it may use the cache.
 - `cache-get` returns a second value, `t` when the key was present.
@@ -55,7 +56,7 @@ Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) â€
 - A too-large result is returned, not stored (as `cachetools.cached`). A `nil` result is cached only by stores that return `cache-get`'s second value.
 - Thread-safe; concurrent misses on one key may each call the function.
 
-Parity: `tests/parity/record_cachetools.py` records 52 seeded runs (cachetools `LRUCache` / `TTLCache`, `functools.lru_cache`, `cachetools.cached`) into `tests/parity/cachetools.sexp`; `tests/parity-test.lisp` replays them and compares every result, hits, misses, evictions and final LRU contents. 52 of 52 agree.
+Parity: `tests/parity/record_cachetools.py` records 69 seeded runs (cachetools `LRUCache` / `TTLCache`, `functools.lru_cache`, `cachetools.cached`) into `tests/parity/cachetools.sexp`; `tests/parity-test.lisp` replays them and compares every result, hits, misses, evictions and final LRU contents, and for the `TTLCache` len cases `:entries` and `:expirations` after each put against `len(cache)` and the entries `expire()` purged. 69 of 69 agree.
 
 Conditions: `cache-error` (slots `key`, `message`) â†’ `cache-cas-mismatch` (`expected`, `actual`), `cache-entry-too-large` (`weight`, `max-entries`, `max-weight`), `cache-connection-error` (`cause`; signalled by network backends).
 

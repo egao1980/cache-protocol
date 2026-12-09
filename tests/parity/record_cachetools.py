@@ -8,6 +8,9 @@ Seeded, so a rerun gives the same file. Each case is one plist:
                          hit / miss / eviction counts, final contents LRU -> MRU
   kinds :memo-lru / :memo-ttl -- functools.lru_cache / cachetools.cached(TTLCache):
                          per-call computed-or-not, hits, misses, final size
+  kinds :ttl-len / :memo-ttl-len -- as :ttl / :memo-ttl, and each put (call)
+                         also records len(cache) and the running count of
+                         entries TTLCache.expire() purged (cache-protocol #8)
 """
 
 import functools
@@ -52,6 +55,23 @@ def counting(cls):
     return Counted
 
 
+def counting_ttl():
+    class Counted(TTLCache):
+        evictions = 0
+        expirations = 0
+
+        def popitem(self):
+            Counted.evictions += 1
+            return super().popitem()
+
+        def expire(self, time=None):
+            gone = super().expire(time)
+            Counted.expirations += len(gone)
+            return gone
+
+    return Counted
+
+
 def lru_order(cache):
     if isinstance(cache, TTLCache):
         return list(cache._TTLCache__links)
@@ -63,6 +83,9 @@ def run_store(rng, kind, maxsize, weighted, ttl, nops, nkeys, maxweight):
     if kind == ":lru":
         cls = counting(LRUCache)
         cache = cls(maxsize, getsizeof=(lambda v: v) if weighted else None)
+    elif kind == ":ttl-len":
+        cls = counting_ttl()
+        cache = cls(maxsize, ttl, timer=clock)
     else:
         cls = counting(TTLCache)
         cache = cls(maxsize, ttl, timer=clock)
@@ -81,7 +104,10 @@ def run_store(rng, kind, maxsize, weighted, ttl, nops, nkeys, maxweight):
             v = rng.randint(1, maxweight) if weighted else rng.randint(1, 999)
             try:
                 cache[k] = v
-                ops.append([":put", k, v, ":ok"])
+                if kind == ":ttl-len":
+                    ops.append([":put", k, v, ":ok", len(cache), cls.expirations])
+                else:
+                    ops.append([":put", k, v, ":ok"])
             except ValueError:
                 ops.append([":put", k, v, ":too-large"])
         elif r < 0.93 or kind == ":lru":
@@ -90,11 +116,15 @@ def run_store(rng, kind, maxsize, weighted, ttl, nops, nkeys, maxweight):
             dt = rng.randint(1, ttl or 1)
             clock.now += dt
             ops.append([":tick", dt])
-    if kind == ":ttl":
+    if kind != ":lru":
         cache.expire()
     contents = [[k, cache[k]] for k in lru_order(cache) if k in cache]
-    return {"ops": ops, "hits": hits, "misses": misses,
-            "evictions": cls.evictions, "contents": contents}
+    res = {"ops": ops, "hits": hits, "misses": misses,
+           "evictions": cls.evictions, "contents": contents}
+    if kind == ":ttl-len":
+        res["size"] = len(cache)
+        res["expirations"] = cls.expirations
+    return res
 
 
 def run_memo(rng, kind, maxsize, ttl, ncalls, nargs):
@@ -107,11 +137,14 @@ def run_memo(rng, kind, maxsize, ttl, ncalls, nargs):
 
     if kind == ":memo-lru":
         g = functools.lru_cache(maxsize=maxsize)(f)
+    elif kind == ":memo-ttl-len":
+        cls = counting_ttl()
+        g = cachetools.cached(cls(maxsize, ttl, timer=clock))(f)
     else:
         g = cachetools.cached(TTLCache(maxsize, ttl, timer=clock))(f)
     calls = []
     for _ in range(ncalls):
-        if kind == ":memo-ttl" and rng.random() < 0.1:
+        if kind != ":memo-lru" and rng.random() < 0.1:
             dt = rng.randint(1, ttl)
             clock.now += dt
             calls.append([":tick", dt])
@@ -119,7 +152,11 @@ def run_memo(rng, kind, maxsize, ttl, ncalls, nargs):
         x = rng.randrange(nargs)
         before = len(computed)
         y = g(x)
-        calls.append([":call", x, y, len(computed) > before])
+        if kind == ":memo-ttl-len":
+            calls.append([":call", x, y, len(computed) > before,
+                          len(g.cache), cls.expirations])
+        else:
+            calls.append([":call", x, y, len(computed) > before])
     n = sum(1 for c in calls if c[0] == ":call")
     misses = sum(1 for c in calls if c[0] == ":call" and c[3])
     if kind == ":memo-lru":
@@ -129,7 +166,31 @@ def run_memo(rng, kind, maxsize, ttl, ncalls, nargs):
     else:
         g.cache.expire()
         size = len(list(g.cache))
-    return {"ops": calls, "hits": n - misses, "misses": misses, "size": size}
+    res = {"ops": calls, "hits": n - misses, "misses": misses, "size": size}
+    if kind == ":memo-ttl-len":
+        res["expirations"] = cls.expirations
+    return res
+
+
+def run_memo_script(kind, maxsize, ttl, script):
+    """run_memo on a fixed script of [":call", x] / [":tick", dt] steps."""
+    steps = iter(script)
+
+    class Scripted:
+        def __init__(self):
+            self.step = None
+
+        def random(self):
+            self.step = next(steps)
+            return 0.0 if self.step[0] == ":tick" else 1.0
+
+        def randint(self, a, b):
+            return self.step[1]
+
+        def randrange(self, n):
+            return self.step[1]
+
+    return run_memo(Scripted(), kind, maxsize, ttl, len(script), None)
 
 
 def main():
@@ -166,6 +227,34 @@ def main():
         case = [":name", f'"{kind[1:]}-{i:02d}"', ":kind", kind,
                 ":max-entries", m, ":max-weight", None, ":ttl", t]
         for k in ("hits", "misses", "size", "ops"):
+            case += [":" + k, res[k]]
+        out.write(sx(case) + "\n")
+    # cache-protocol #8: len after each set, purge counts. New seed, so the
+    # cases above stay as frozen.
+    rng = random.Random(20261209)
+    for i, (m, t) in enumerate(((3, 2), (2, 3), (4, 5), (5, 2), (8, 4), (8, 10),
+                                (16, 3), (3, 1), (6, 6), (10, 7))):
+        res = run_store(rng, ":ttl-len", m, False, t, 200, 2 * m, maxweight=m + 2)
+        case = [":name", f'"ttl-len-{i:02d}"', ":kind", ":ttl-len",
+                ":max-entries", m, ":max-weight", None, ":ttl", t]
+        for k in ("hits", "misses", "evictions", "size", "expirations",
+                  "contents", "ops"):
+            case += [":" + k, res[k]]
+        out.write(sx(case) + "\n")
+    # The cache-ttl demo: fill 3 keys, sleep past the TTL, call one again.
+    demo = [":name", '"memo-ttl-len-demo"', ":kind", ":memo-ttl-len",
+            ":max-entries", 3, ":max-weight", None, ":ttl", 2]
+    demo_ops = [[":call", 1], [":call", 2], [":call", 3], [":tick", 3],
+                [":call", 1]]
+    res = run_memo_script(":memo-ttl-len", 3, 2, demo_ops)
+    for k in ("hits", "misses", "size", "expirations", "ops"):
+        demo += [":" + k, res[k]]
+    out.write(sx(demo) + "\n")
+    for i, (m, t) in enumerate(((2, 3), (3, 2), (4, 5), (8, 4), (16, 6), (5, 1))):
+        res = run_memo(rng, ":memo-ttl-len", m, t, 200, 2 * m + 2)
+        case = [":name", f'"memo-ttl-len-{i:02d}"', ":kind", ":memo-ttl-len",
+                ":max-entries", m, ":max-weight", None, ":ttl", t]
+        for k in ("hits", "misses", "size", "expirations", "ops"):
             case += [":" + k, res[k]]
         out.write(sx(case) + "\n")
 

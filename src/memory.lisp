@@ -23,9 +23,10 @@ Elsewhere it is GET-INTERNAL-REAL-TIME. +MONOTONIC-TICK+ is its step."
 
 ;;; An entry is one node of a circular doubly linked list in LRU order:
 ;;; the sentinel's NEXT is the least recently used entry, its PREV the
-;;; most recently used one.
+;;; most recently used one. An entry with an expiry is also in the
+;;; cache's expiry heap, at HEAP-INDEX.
 (defstruct (%entry (:constructor %make-entry (key value expiry weight)))
-  key value expiry (weight 1) prev next)
+  key value expiry (weight 1) prev next (heap-index nil))
 
 (defun %make-sentinel ()
   (let ((s (%make-entry nil nil nil 0)))
@@ -45,7 +46,8 @@ Elsewhere it is GET-INTERNAL-REAL-TIME. +MONOTONIC-TICK+ is its step."
    (on-evict :initarg :on-evict :initform nil :reader cache-on-evict)
    (lru :initform (%make-sentinel) :reader %lru)
    (total-weight :initform 0 :accessor %total-weight)
-   (next-expiry :initform nil :accessor %next-expiry)
+   (heap :initform (make-array 16 :adjustable t :fill-pointer 0)
+         :reader %heap)
    (hits :initform 0 :accessor %hits)
    (misses :initform 0 :accessor %misses)
    (evictions :initform 0 :accessor %evictions)
@@ -57,9 +59,11 @@ across threads, as on Redis. CLOCK is a function of no arguments
 returning seconds as a real; the default, MONOTONIC-SECONDS, steps by
 +MONOTONIC-TICK+ (1 ns on SBCL for Linux and macOS) and does not follow
 wall-clock steps.
+Every put (and CACHE-STATS) first drops all expired entries, as
+cachetools TTLCache does on set and len; an expiry-ordered heap makes that
+O(log n) per expired entry and O(1) when none has expired.
 MAX-ENTRIES and MAX-WEIGHT (NIL: no bound) bound the cache; a put that
-would pass a bound first drops expired entries, then the least recently
-used ones. WEIGHER, a function of (key value) returning a non-negative
+would pass a bound then drops the least recently used entries. WEIGHER, a function of (key value) returning a non-negative
 real, weighs an entry (default 1). ON-EVICT, a function of (key value
 reason), is called with reason :SIZE or :EXPIRED for each entry the cache
 drops, after the lock is released."))
@@ -171,10 +175,69 @@ or less is gone at once."
   (%unlink entry)
   (%link-mru cache entry))
 
+;;; Expiry heap: a binary min-heap on expiry of the entries that have
+;;; one. Each entry keeps its index, so removal and re-keying are
+;;; O(log n). The caller holds the cache lock.
+
+(defun %heap-set (heap i entry)
+  (setf (aref heap i) entry
+        (%entry-heap-index entry) i))
+
+(defun %heap-up (heap i)
+  (let ((entry (aref heap i)))
+    (loop while (plusp i)
+          do (let* ((parent (floor (1- i) 2))
+                    (p (aref heap parent)))
+               (if (< (%entry-expiry entry) (%entry-expiry p))
+                   (progn (%heap-set heap i p) (setf i parent))
+                   (loop-finish))))
+    (%heap-set heap i entry)))
+
+(defun %heap-down (heap i)
+  (let ((entry (aref heap i))
+        (n (fill-pointer heap)))
+    (loop
+      (let* ((l (1+ (* 2 i)))
+             (r (1+ l))
+             (c (cond ((>= l n) (return))
+                      ((and (< r n)
+                            (< (%entry-expiry (aref heap r))
+                               (%entry-expiry (aref heap l))))
+                       r)
+                      (t l))))
+        (unless (< (%entry-expiry (aref heap c)) (%entry-expiry entry))
+          (return))
+        (%heap-set heap i (aref heap c))
+        (setf i c)))
+    (%heap-set heap i entry)))
+
+(defun %heap-remove (cache entry)
+  (let ((heap (%heap cache))
+        (i (%entry-heap-index entry)))
+    (when i
+      (let ((last (vector-pop heap)))
+        (setf (%entry-heap-index entry) nil)
+        (unless (eq last entry)
+          (%heap-set heap i last)
+          (%heap-up heap i)
+          (%heap-down heap (%entry-heap-index last)))))))
+
+(defun %set-expiry (cache entry expiry)
+  "Set ENTRY's EXPIRY (or NIL) and its place in the expiry heap."
+  (setf (%entry-expiry entry) expiry)
+  (let ((heap (%heap cache))
+        (i (%entry-heap-index entry)))
+    (cond ((null expiry) (%heap-remove cache entry))
+          (i (%heap-up heap i)
+             (%heap-down heap (%entry-heap-index entry)))
+          (t (vector-push-extend entry heap)
+             (%heap-up heap (1- (fill-pointer heap)))))))
+
 (defun %drop (cache entry reason)
   "Remove ENTRY. REASON :SIZE or :EXPIRED counts it and queues it for
 ON-EVICT; NIL (delete, overwrite with a dead TTL) does neither."
   (remhash (%entry-key entry) (in-memory-ttl-cache-table cache))
+  (%heap-remove cache entry)
   (%unlink entry)
   (decf (%total-weight cache) (%entry-weight entry))
   (case reason
@@ -195,23 +258,13 @@ most recently used. The caller holds the cache lock."
      (t (when touch (%touch cache entry))
         entry))))
 
-(defun %purge-expired (cache)
-  "Drop every expired entry, unless no expiry has passed yet. NEXT-EXPIRY
-is a lower bound of the live expiries, so most calls cost O(1)."
-  (let ((next (%next-expiry cache))
-        (now (%now cache)))
-    (when (and next (<= next now))
-      (let ((s (%lru cache))
-            (earliest nil))
-        (do ((e (%entry-next s) next-e)
-             (next-e nil))
-            ((eq e s))
-          (setf next-e (%entry-next e))
-          (let ((exp (%entry-expiry e)))
-            (cond ((null exp))
-                  ((<= exp now) (%drop cache e :expired))
-                  (t (setf earliest (if earliest (min earliest exp) exp))))))
-        (setf (%next-expiry cache) earliest)))))
+(defun %purge-expired (cache &optional (now (%now cache)))
+  "Drop every expired entry (reason :EXPIRED), earliest expiry first.
+O(1) when none has expired, else O(log n) per entry dropped."
+  (let ((heap (%heap cache)))
+    (loop while (and (plusp (fill-pointer heap))
+                     (%expired-p cache (aref heap 0) now))
+          do (%drop cache (aref heap 0) :expired))))
 
 (defun %weigh (cache key value)
   (let ((weigher (cache-weigher cache)))
@@ -240,11 +293,14 @@ is a lower bound of the live expiries, so most calls cost O(1)."
         (and max-w (> weight max-w)))))
 
 (defun %store (cache key value expiry)
-  "Store VALUE at KEY with absolute EXPIRY (or NIL), most recently used,
-evicting as the bounds require. → VALUE, or (values NIL weight) when the
-entry alone passes a bound (nothing is changed). The caller holds the lock."
+  "Store VALUE at KEY with absolute EXPIRY (or NIL), most recently used.
+First drops every expired entry (cachetools TTLCache.__setitem__), then
+evicts as the bounds require. → VALUE, or (values NIL weight) when the
+entry alone passes a bound (only the expired entries are dropped). The
+caller holds the lock."
+  (%purge-expired cache)
   (let ((table (in-memory-ttl-cache-table cache))
-        (entry (%live-entry cache key)))
+        (entry (gethash key (in-memory-ttl-cache-table cache))))
     (when (and expiry (<= expiry (%now cache)))
       ;; Gone at once: the put only removes the old value.
       (when entry (%drop cache entry nil))
@@ -253,8 +309,6 @@ entry alone passes a bound (nothing is changed). The caller holds the lock."
       (when (%too-large-p cache weight)
         (return-from %store (values nil weight)))
       (when (%over-bound-p cache entry weight)
-        (%purge-expired cache)
-        (setf entry (gethash key table))
         ;; As cachetools: evict from the LRU end. The key being
         ;; overwritten is not moved first, so it may be evicted itself.
         (loop while (%over-bound-p cache entry weight)
@@ -265,17 +319,15 @@ entry alone passes a bound (nothing is changed). The caller holds the lock."
        (entry
         (incf (%total-weight cache) (- weight (%entry-weight entry)))
         (setf (%entry-value entry) value
-              (%entry-expiry entry) expiry
               (%entry-weight entry) weight)
+        (%set-expiry cache entry expiry)
         (%touch cache entry))
        (t
-        (let ((new (%make-entry key value expiry weight)))
+        (let ((new (%make-entry key value nil weight)))
           (setf (gethash key table) new)
           (incf (%total-weight cache) weight)
+          (%set-expiry cache new expiry)
           (%link-mru cache new))))
-      (when expiry
-        (let ((next (%next-expiry cache)))
-          (setf (%next-expiry cache) (if next (min next expiry) expiry))))
       value)))
 
 (defun %signal-too-large (cache key weight value)
@@ -291,8 +343,10 @@ the store and returns VALUE."
       value)))
 
 (defun %lru-contents (cache)
-  "Live (key value) lists, least recently used first. For tests."
+  "Live (key value) lists, least recently used first. Drops expired
+entries first, as cachetools iteration and len skip them. For tests."
   (with-cache-lock (cache)
+    (%purge-expired cache)
     (let ((s (%lru cache))
           (now (%now cache)))
       (loop for e = (%entry-next s) then (%entry-next e)
@@ -402,6 +456,7 @@ are refused, as INCR refuses them."
 
 (defmethod cache-stats ((cache in-memory-ttl-cache))
   (with-cache-lock (cache)
+    (%purge-expired cache)
     (list :hits (%hits cache)
           :misses (%misses cache)
           :evictions (%evictions cache)
