@@ -1,7 +1,7 @@
 (defsystem "cache-protocol"
   :version "0.3.1"
   :description "CLOS cache protocol for cl-stack (get/put/delete/incr/cas + in-memory TTL + LRU, memoize)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("bordeaux-threads")
   :serial t
