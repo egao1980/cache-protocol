@@ -1,5 +1,5 @@
 (defsystem "cache-protocol"
-  :version "0.3.1"
+  :version "0.4.0"
   :description "CLOS cache protocol for cl-stack (get/put/delete/incr/cas + in-memory TTL + LRU, memoize)"
   :author "Nikolai Matiushev"
   :license "MIT"

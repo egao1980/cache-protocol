@@ -4,6 +4,12 @@
 
 (defvar *cache-backend* nil)
 
+(defgeneric cache-preserves-values-p (cache)
+  (:documentation "Can CACHE return stored values without changing their types?
+The default preserves compatibility with existing Lisp stores. Text stores
+must return NIL unless configured with a suitable serializer.")
+  (:method ((cache t)) t))
+
 (defgeneric cache-get (cache key &key)
   (:documentation "Return the value for KEY, or NIL if missing/expired. A backend may
    return a second value, T when the key was present, so a stored NIL can
