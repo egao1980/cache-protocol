@@ -51,7 +51,9 @@ Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) â€
 ;; â†’ (values wrapper cache)
 ```
 
-- Works over any store. `:key` maps the arguments to the cache key (default `list`), `:ttl` goes to `cache-put`.
+- `memoize` and `defmemo` signal `cache-error` up front when `cache-preserves-values-p` is false. With Redis, use cache-backend-redis 0.5.1 or later and choose a serializer that preserves your result types.
+- Existing Lisp stores default to true. Backends that coerce results to text must specialize `cache-preserves-values-p` to return `nil` in that mode.
+- `:key` maps the arguments to the cache key (default `list`). `:ttl` goes to `cache-put`.
 - `defmemo` options: `:cache` (a form), or `:max-entries` / `:max-weight` / `:weigher` / `:on-evict` for its own in-memory cache (default unbounded). `(memo-cache 'fib)` returns it.
 - A too-large result is returned, not stored (as `cachetools.cached`). A `nil` result is cached only by stores that return `cache-get`'s second value.
 - Thread-safe; concurrent misses on one key may each call the function.

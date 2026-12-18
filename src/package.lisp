@@ -11,6 +11,7 @@
            #:cache-backend
            #:*cache-backend*
 
+           #:cache-preserves-values-p
            #:cache-get
            #:cache-put
            #:cache-delete

@@ -55,6 +55,17 @@
   (declare (ignore ttl))
   (setf (gethash key (store-table s)) value))
 
+(defclass text-store (one-value-store) ())
+
+(defmethod cache-protocol:cache-preserves-values-p ((store text-store))
+  nil)
+
+(deftest memoize-requires-value-preservation
+  (ok (cache-protocol:cache-preserves-values-p
+       (cache-protocol:make-in-memory-ttl-cache)))
+  (ok (signals (cache-protocol:memoize #'identity :cache (make-instance 'text-store))
+               'cache-protocol:cache-error)))
+
 (deftest memoize-over-another-store
   (let* ((calls 0)
          (f (cache-protocol:memoize (lambda (x) (incf calls) (* x x))
