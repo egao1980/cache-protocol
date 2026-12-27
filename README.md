@@ -40,7 +40,7 @@ Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) â€
 - One entry over the bound alone signals `cache-entry-too-large` (cachetools' "value too large"); nothing changes. Restart `continue` skips the store.
 - `on-evict` runs after the lock is released, so it may use the cache.
 - `cache-get` returns a second value, `t` when the key was present.
-- `(cache-stats c)` â†’ `(:hits :misses :evictions :expirations :entries :weight)`; `cache-reset-stats` zeroes the counters. Other backends return `nil`.
+- `(cache-stats c)` â†’ `(:hits :misses :evictions :expirations :entries :weight)`; `cache-reset-stats` zeroes the counters. `cache-backend-redis` 0.6.0 gives `(:hits :misses)`, counted in the client. A backend without counters returns `nil`.
 
 ## Metrics
 
@@ -59,7 +59,7 @@ Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) â€
 - **No key and no value of a cache is in the metrics.** They can be private. The name is visible to whoever reads the page.
 - The numbers are read when the page is, so an operation on the cache costs nothing more. That read drops expired entries, as every `cache-stats` does, and calls `on-evict` for them.
 - One collector for all caches. It keeps a cache alive until `unwatch-cache`.
-- A store whose `cache-stats` is `nil` (Redis today) is left out.
+- A store whose `cache-stats` is `nil` is left out. A Redis cache (cache-backend-redis 0.6.0) shows its hits and misses; the rest is the server's.
 
 ## Memoize
 
