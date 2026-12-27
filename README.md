@@ -5,6 +5,7 @@ Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) â€
 | System | Role | Repo |
 |--------|------|------|
 | `cache-protocol` (`stack-cache`) | Protocol + `in-memory-ttl-cache` | this repo |
+| `cache-protocol/telemetry` (`stack-cache-telemetry`) | `cache-stats` as metrics | this repo |
 | `cache-backend-redis` | RESP3 / Valkey | [`egao1980/cache-backend-redis`](https://github.com/egao1980/cache-backend-redis) |
 
 ```lisp
@@ -40,6 +41,25 @@ Lispy **CLOS** cache API for [cl-stack](https://github.com/egao1980/cl-stack) â€
 - `on-evict` runs after the lock is released, so it may use the cache.
 - `cache-get` returns a second value, `t` when the key was present.
 - `(cache-stats c)` â†’ `(:hits :misses :evictions :expirations :entries :weight)`; `cache-reset-stats` zeroes the counters. Other backends return `nil`.
+
+## Metrics
+
+`cache-protocol/telemetry` (0.5.0) puts `cache-stats` on the metrics page of [telemetry-protocol](https://github.com/egao1980/telemetry-protocol). It is a system of its own, so a cache alone does not load telemetry-protocol.
+
+```lisp
+(asdf:load-system "cache-protocol/telemetry")
+
+(defvar *caches* (stack-cache-telemetry:make-cache-collector))
+(stack-telemetry:register-collector stack-telemetry:*telemetry-backend* *caches*) ; an aggregating backend
+(stack-cache-telemetry:watch-cache *caches* "users" *user-cache*)
+;; cache_hits_total{cache="users"} 2.0
+```
+
+- Counters `cache_hits`, `cache_misses`, `cache_evictions`, `cache_expirations`; gauges `cache_entries`, `cache_weight`. One label, `cache`: the name you gave.
+- **No key and no value of a cache is in the metrics.** They can be private. The name is visible to whoever reads the page.
+- The numbers are read when the page is, so an operation on the cache costs nothing more. That read drops expired entries, as every `cache-stats` does, and calls `on-evict` for them.
+- One collector for all caches. It keeps a cache alive until `unwatch-cache`.
+- A store whose `cache-stats` is `nil` (Redis today) is left out.
 
 ## Memoize
 
